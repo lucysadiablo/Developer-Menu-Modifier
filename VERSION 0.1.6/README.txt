@@ -29,6 +29,19 @@ To check your compilers, run these in a new terminal:
     g++ --version
     zig version
 
+
+BUILDING RESOURCES - ALTERNATE METHOD
+------------------
+Keep resource.rc and compile.ico in the same folder.
+
+WindRes:
+	
+	windres resource.rc -O coff -o resource.res
+
+MinGW:
+	g++ DeveloperMenuModifier.cpp resource.res -o DeveloperMenuModifier.exe
+
+
 BUILDING
 --------
 
