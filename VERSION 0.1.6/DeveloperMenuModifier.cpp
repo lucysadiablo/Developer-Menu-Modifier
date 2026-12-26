@@ -904,6 +904,7 @@ static void ShowEditor(HWND owner)
 {
     HINSTANCE instance = GetModuleHandleW(nullptr);
     WNDCLASSW wc = { 0 };
+    wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(1));
     wc.lpfnWndProc = EditorProc;
     wc.hInstance = instance;
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
