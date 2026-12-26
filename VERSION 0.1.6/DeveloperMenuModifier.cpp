@@ -18,6 +18,8 @@
 #include <vector>
 #include <map>
 #include "compile_icon.h"
+#include "open-in-wsl-v2.h"
+#include "sha256-icon.h"
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "shell32.lib")
@@ -32,7 +34,10 @@ static const wchar_t* SETTINGS = L"Software\\DeveloperMenuModifier";
 static const wchar_t* OLD_SETTINGS = L"Software\\RightClickHere";  // former name
 static const wchar_t* ROOTS[] = { L"Directory\\Shell\\", L"Directory\\Background\\Shell\\", L"Drive\\Shell\\" };
 
-enum { TERMINAL, ADMIN, GCC, GXX, ZIG, ITEMS };
+// Everything from GCC onward goes in the Developer Tools submenu.
+enum { TERMINAL, ADMIN, GCC, GXX, ZIG, COPYPATH, WSL, SHA, DEVMGR, ITEMS };
+static const wchar_t* SUBMENU = L"DeveloperTools";
+static const wchar_t* FILE_ROOT = L"*\\Shell\\";
 struct Item { const wchar_t *key, *name, *text; };
 static const Item ITEM[ITEMS] = {
     { L"WindowsTerminalHere",      L"Terminal",         L"Open Windows Terminal Here" },
@@ -40,6 +45,10 @@ static const Item ITEM[ITEMS] = {
     { L"GccMakeHere",              L"GCC compile",      L"Compile with GCC (gcc.make)" },
     { L"GxxMakeHere",              L"G++ compile",      L"Compile with G++ (gpp.make)" },
     { L"ZigMakeHere",              L"Zig compile",      L"Compile with Zig (zig.make)" },
+    { L"CopyFullPath",             L"Copy Full Path",   L"Copy Full Path" },
+    { L"OpenInWsl",                L"Open in WSL",      L"Open Folder in WSL" },
+    { L"CalculateSha256",          L"SHA256",           L"Calculate SHA256" },
+    { L"OpenDeviceManager",        L"Device Manager",   L"Open Device Manager" },
 };
 struct Choice { bool on; std::wstring text; };
 
@@ -85,8 +94,8 @@ static void ShowChanges(HWND owner)
     ShowDialog(owner, L"What This Changes",
         L"For all users of this computer:\n\n"
         L"Under HKLM\\Software\\Classes, in Directory\\Shell, Directory\\Background\\Shell "
-        L"and Drive\\Shell: 00WindowsTerminalHere, 00WindowsTerminalHereAdmin, GccMakeHere, "
-        L"GxxMakeHere and ZigMakeHere. Checked items are added, unchecked items are removed. "
+        L"and Drive\\Shell: the two Terminal entries and a DeveloperTools submenu. A "
+        L"DeveloperTools submenu for files goes under *\\Shell. Unchecked items are removed. "
         L"Custom entries are named ZzDevMenu01 to ZzDevMenu10.\n\n"
         L"Your choices under HKLM\\Software\\DeveloperMenuModifier, an Apps && features entry, "
         L"and files in Program Files\\DeveloperMenuModifier.\n\n"
@@ -397,6 +406,7 @@ static void Load(Choice (&c)[ITEMS]) {
             break;
         }
         if (saved) continue;
+        if (i >= COPYPATH) { c[i].on = true; continue; }  // new tools start enabled
         for (const wchar_t* root : ROOTS) {
             wstring key = wstring(L"Software\\Classes\\") + root + ITEM[i].key;
             wstring now = wstring(L"Software\\Classes\\") + root + Verb(i);
@@ -428,6 +438,8 @@ static void RemoveFiles(const wchar_t* name) {
     wstring exe = dir + L"\\" + name + L".exe";
     DeleteFileW((dir + L"\\build.cmd").c_str());
     DeleteFileW((dir + L"\\compile.ico").c_str());
+    DeleteFileW((dir + L"\\open-in-wsl.ico").c_str());
+    DeleteFileW((dir + L"\\sha256.ico").c_str());
     if (lstrcmpiW(SelfPath().c_str(), exe.c_str()) == 0) {
         MoveFileExW(exe.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
         MoveFileExW(dir.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
@@ -963,6 +975,41 @@ static void ShowEditor(HWND owner)
     DestroyWindow(w);
 }
 
+static bool RemoveSubmenu() {
+    bool ok = true;
+    for (const wchar_t* root : ROOTS)
+        ok &= DeleteKey(HKEY_CLASSES_ROOT, wstring(root) + SUBMENU);
+    ok &= DeleteKey(HKEY_CLASSES_ROOT, wstring(FILE_ROOT) + SUBMENU);
+    return ok;
+}
+
+// Files get Copy Full Path and SHA256. Folders and drives get everything but SHA256.
+static bool AddSubmenu(const wchar_t* root, bool file, const Choice (&c)[ITEMS],
+                       const wstring (&commands)[ITEMS], const wstring (&icons)[ITEMS],
+                       const wstring& icon) {
+    const wstring parent = wstring(L"Software\\Classes\\") + root + SUBMENU;
+    bool ok = true, started = false;
+    for (int i = GCC; i < ITEMS; ++i) {
+        const bool fits = file ? (i == COPYPATH || i == SHA) : i != SHA;
+        if (!c[i].on || !fits) continue;
+        if (!started) {
+            // An empty SubCommands value tells Explorer to read the shell subkey.
+            ok &= SetValue(parent, L"MUIVerb", L"Developer Tools");
+            ok &= SetValue(parent, L"SubCommands", L"");
+            ok &= SetValue(parent, L"Icon", icon);
+            started = true;
+        }
+        // The number keeps the entries in this order.
+        const wstring key = parent + L"\\shell\\" + std::to_wstring(10 + i) + ITEM[i].key;
+        ok &= SetValue(key, nullptr, c[i].text);
+        ok &= SetValue(key, L"Icon", icons[i], REG_EXPAND_SZ);
+        wstring command = commands[i];
+        if (file && i == COPYPATH) command.replace(command.find(L"%V"), 2, L"%1");
+        ok &= SetValue(key + L"\\command", nullptr, command);
+    }
+    return ok;
+}
+
 static bool Apply(const Choice (&c)[ITEMS]) {
     if (!InstallSelf()) return false;
 
@@ -980,23 +1027,42 @@ static bool Apply(const Choice (&c)[ITEMS]) {
         LR"cmd(cmd.exe /s /k "pushd "%V." && gcc @gcc.make")cmd",
         LR"cmd(cmd.exe /s /k "pushd "%V." && g++ @gpp.make")cmd",
         L"cmd.exe /d /s /c \"\"" + batch + L"\" \"%V.\"\"",
+        LR"cmd(cmd.exe /d /c set "P=%V" && powershell.exe -NoProfile -WindowStyle Hidden -Command "Set-Clipboard -Value $env:P")cmd",
+        LR"cmd(cmd.exe /d /c wsl.exe --cd "%V." || pause)cmd",
+        LR"cmd(cmd.exe /d /c set "F=%1" && powershell.exe -NoProfile -NoExit -Command "$h = (Get-FileHash -LiteralPath $env:F -Algorithm SHA256).Hash; Set-Clipboard -Value $h; $env:F; $h; 'Copied to the clipboard.'")cmd",
+        L"control.exe /name Microsoft.DeviceManager",
     };
     const wstring icon = TerminalIcon();
+
+    // Icons for the submenu entries. Folder and computer come with Windows.
+    const wstring wslIcon = InstallDir() + L"\\open-in-wsl.ico";
+    const wstring shaIcon = InstallDir() + L"\\sha256.ico";
+    ok &= WriteData(wslIcon, OPEN_IN_WSL_ICO_DATA, static_cast<DWORD>(OPEN_IN_WSL_ICO_SIZE));
+    ok &= WriteData(shaIcon, SHA256_ICO_DATA, static_cast<DWORD>(SHA256_ICO_SIZE));
+    const wstring icons[ITEMS] = {
+        icon, icon, compileIcon, compileIcon, compileIcon,
+        L"%SystemRoot%\\System32\\shell32.dll,4",   // open folder
+        wslIcon,
+        shaIcon,
+        L"%SystemRoot%\\System32\\shell32.dll,15",  // computer
+    };
+    ok &= RemoveSubmenu();
 
     for (int i = 0; i < ITEMS; ++i) {
         ok &= RemoveEntry(i);
         ok &= SetValue(SETTINGS, (wstring(ITEM[i].key) + L".On").c_str(), c[i].on ? L"1" : L"0");
         ok &= SetValue(SETTINGS, (wstring(ITEM[i].key) + L".Text").c_str(), c[i].text);
-        if (!c[i].on) continue;
-        bool terminal = i == TERMINAL || i == ADMIN;
+        if (!c[i].on || i >= GCC) continue;  // only the Terminals are top level
         for (const wchar_t* root : ROOTS) {
             wstring key = wstring(L"Software\\Classes\\") + root + Verb(i);
             ok &= SetValue(key, nullptr, c[i].text);
-            const wstring& image = terminal ? icon : compileIcon;
-            if (!image.empty()) ok &= SetValue(key, L"Icon", image);
-            ok &= SetValue(key + L"\\command", nullptr, commands[i], terminal ? REG_EXPAND_SZ : REG_SZ);
+            if (!icon.empty()) ok &= SetValue(key, L"Icon", icon);
+            ok &= SetValue(key + L"\\command", nullptr, commands[i], REG_EXPAND_SZ);
         }
     }
+    for (const wchar_t* root : ROOTS)
+        ok &= AddSubmenu(root, false, c, commands, icons, compileIcon);
+    ok &= AddSubmenu(FILE_ROOT, true, c, commands, icons, compileIcon);
     ok &= RemoveOldInstallers();
     return ok;
 }
@@ -1005,6 +1071,7 @@ static bool Uninstall() {
     bool ok = true;
     for (int i = 0; i < ITEMS; ++i)
         ok &= RemoveEntry(i);
+    ok &= RemoveSubmenu();
     for (int id = 1; id <= MAX_CUSTOM; ++id)
         ok &= RemoveCustomVerb(id);
     ok &= DeleteKey(HKEY_LOCAL_MACHINE, SETTINGS);
@@ -1062,12 +1129,12 @@ static LRESULT CALLBACK MainProc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         SetTextColor(dc, RED);
         DrawTextW(dc, RISK, lstrlenW(RISK) - 1, &r, DT_SINGLELINE | DT_CENTER);
         SetTextColor(dc, BLUE);
-        SetRect(&r, S(28), S(132), S(200), S(158));
+        SetRect(&r, S(28), S(124), S(200), S(150));
         DrawTextW(dc, L"Enable/Disable", -1, &r, DT_SINGLELINE);
-        SetRect(&r, S(210), S(132), S(548), S(158));
+        SetRect(&r, S(210), S(124), S(548), S(150));
         DrawTextW(dc, L"Menu Entry Text", -1, &r, DT_SINGLELINE);
         SetTextColor(dc, RED);
-        SetRect(&r, S(28), S(376), S(548), S(428));
+        SetRect(&r, S(28), S(462), S(548), S(512));
         DrawTextW(dc, L"WARNING: Compile entries only work if their compilers (GCC, G++, Zig) "
                       L"are installed and on your PATH.", -1, &r, DT_WORDBREAK);
         EndPaint(w, &ps);
@@ -1153,7 +1220,7 @@ static void RunMainWindow(HINSTANCE instance)
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)about, L"&About");
 
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    RECT r = { 0, 0, S(576), S(564) };
+    RECT r = { 0, 0, S(576), S(624) };
     AdjustWindowRect(&r, style, TRUE);
     HWND w = CreateWindowW(wc.lpszClassName, TITLE, style,
                            (GetSystemMetrics(SM_CXSCREEN) - (r.right - r.left)) / 2,
@@ -1164,18 +1231,18 @@ static void RunMainWindow(HINSTANCE instance)
     Choice c[ITEMS];
     Load(c);
     for (int i = 0; i < ITEMS; ++i) {
-        int y = 164 + i * 42;
-        Control(w, L"BUTTON", ITEM[i].name, BS_AUTOCHECKBOX, ID_CHECK + i, 28, y, 174, 30);
+        int y = 152 + i * 34;
+        Control(w, L"BUTTON", ITEM[i].name, BS_AUTOCHECKBOX, ID_CHECK + i, 28, y, 174, 28);
         HWND edit = Control(w, L"EDIT", c[i].text.c_str(), ES_AUTOHSCROLL, ID_EDIT + i,
-                            210, y, 338, 30, WS_EX_CLIENTEDGE);
+                            210, y, 338, 28, WS_EX_CLIENTEDGE);
         SendMessageW(edit, EM_SETLIMITTEXT, 80, 0);
         CheckDlgButton(w, ID_CHECK + i, c[i].on ? BST_CHECKED : BST_UNCHECKED);
         EnableWindow(edit, c[i].on);
     }
-    Control(w, L"BUTTON", L"Custom Entries", BS_OWNERDRAW, ID_CUSTOM, 28, 432, 200, 46);
-    HWND link = Control(w, L"BUTTON", L"", BS_OWNERDRAW, ID_LINK, 28, 490, 236, 46);
-    Control(w, L"BUTTON", L"Uninstall All", BS_OWNERDRAW, ID_NO, 276, 490, 140, 46);
-    Control(w, L"BUTTON", L"Apply", BS_OWNERDRAW, ID_YES, 428, 490, 120, 46);
+    Control(w, L"BUTTON", L"Custom Entries", BS_OWNERDRAW, ID_CUSTOM, 28, 516, 200, 46);
+    HWND link = Control(w, L"BUTTON", L"", BS_OWNERDRAW, ID_LINK, 250, 516, 236, 46);
+    Control(w, L"BUTTON", L"Uninstall All", BS_OWNERDRAW, ID_NO, 276, 566, 140, 46);
+    Control(w, L"BUTTON", L"Apply", BS_OWNERDRAW, ID_YES, 428, 566, 120, 46);
 
     ShowWindow(w, SW_SHOW);
     SetForegroundWindow(w);

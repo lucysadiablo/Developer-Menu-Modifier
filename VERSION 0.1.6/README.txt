@@ -1,4 +1,4 @@
-Developer Menu Modifier 0.1.5
+Developer Menu Modifier 0.1.6
 =============================
 
 Developer Menu Modifier adds developer tools to the Windows right-click menu.
@@ -11,7 +11,9 @@ FEATURES
 --------
 
 - Open Windows Terminal in a folder, normally or as administrator
-- Compile with GCC, G++ or Zig
+- Compile with GCC, G++ or Zig from the Developer Tools submenu
+- Copy a full path, open a folder in WSL, calculate a SHA256 hash or open
+  Device Manager
 - Turn each built-in entry on or off and change its menu text
 - Add up to 10 custom entries with their own icons
 - Remove its menu entries with Uninstall All
@@ -22,6 +24,7 @@ REQUIREMENTS
 - 64-bit Windows 10 or 11, with administrator rights
 - Windows Terminal, for the Terminal entries
 - GCC, G++ or Zig installed and on your PATH, for the compile entries
+- WSL with a Linux distribution installed, for Open Folder in WSL
 
 To check your compilers, run these in a new terminal:
 
@@ -46,7 +49,8 @@ MinGW:
 BUILDING
 --------
 
-Keep DeveloperMenuModifier.cpp and compile_icon.h in the same folder.
+Keep DeveloperMenuModifier.cpp, compile_icon.h, open-in-wsl-v2.h and
+sha256-icon.h in the same folder.
 
 MinGW:
 
@@ -66,6 +70,20 @@ GETTING STARTED
 
 Right-click a folder, the empty space inside a folder, or a drive. On Windows
 11, choose Show more options.
+
+DEVELOPER TOOLS SUBMENU
+-----------------------
+
+- A folder, the empty space in it, or a drive: GCC, G++, Zig, Copy Full Path,
+  Open Folder in WSL, Open Device Manager
+- A file: Copy Full Path, Calculate SHA256
+
+- Copy Full Path copies the path to the clipboard.
+- Calculate SHA256 shows the hash of a file and copies it to the clipboard.
+- Open Folder in WSL opens your default Linux distribution in that folder.
+- Open Device Manager opens the Windows Device Manager.
+
+The Terminal entries and your custom entries stay outside the submenu.
 
 COMPILE ENTRIES
 ---------------
