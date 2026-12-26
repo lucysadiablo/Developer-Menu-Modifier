@@ -39,7 +39,8 @@ WindRes:
 	windres resource.rc -O coff -o resource.res
 
 MinGW:
-	g++ DeveloperMenuModifier.cpp resource.res -o DeveloperMenuModifier.exe
+	g++  -O2 -municode -mwindows -static DeveloperMenuModifier.cpp resource.res -o DeveloperMenuModifier.exe -lgdi32 -lshell32 -ladvapi32 -lcomdlg32
+
 
 
 BUILDING
