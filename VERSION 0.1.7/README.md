@@ -29,7 +29,7 @@ On Windows 11, look under **Show more options**, or enable the classic menu.
 
 ## Classic right-click menu
 
-Check **Enable classic right-click menu (Windows 11)** above the risk warning and click **Apply** to restore the classic menu. Uncheck it and click **Apply** to return to the Windows 11 menu. It applies to your user account and takes effect after Explorer restarts or you reboot. **Uninstall All** turns it off only if this program turned it on.
+The button above the risk warning reads **Enable Classic Menu** or **Disable Classic Menu**, depending on the current setting. Clicking it changes the setting right away, without **Apply**. It applies to your user account and takes effect after Explorer restarts or you reboot. **Uninstall All** turns it off only if this program turned it on.
 
 ## Requirements
 
