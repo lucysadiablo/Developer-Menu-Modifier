@@ -25,14 +25,18 @@ Adds Command Prompt entries, a **Developer Tools** submenu, and your own custom 
 | SHA256 | Shows the SHA-256 hash and copies it | | ✓ |
 | Device Manager | Opens Device Manager | ✓ | |
 
-On Windows 11, look under **Show more options**.
+On Windows 11, look under **Show more options**, or enable the classic menu.
+
+## Classic right-click menu
+
+Check **Enable classic right-click menu (Windows 11)** above the risk warning and click **Apply** to restore the classic menu. Uncheck it and click **Apply** to return to the Windows 11 menu. It applies to your user account and takes effect after Explorer restarts or you reboot. **Uninstall All** turns it off only if this program turned it on.
 
 ## Requirements
 
 - Windows 10 or 11, 64-bit, and administrator rights
 - Windows Terminal (for the PowerShell entries)
 - GCC, G++ or Zig on your `PATH` (for the compile entries)
-- WSL (for Open in WSL)
+- Windows Subsystem for Linux (WSL), installed with a distribution selected (for Open in WSL)
 
 ## Usage
 

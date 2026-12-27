@@ -12,6 +12,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <commdlg.h>
+#include <tlhelp32.h>
 #include <wchar.h>
 #include <string>
 #include <vector>
@@ -65,7 +66,7 @@ static std::wstring Verb(int i) {
 #define RISK L"USE AT YOUR OWN RISK.\n"
 enum { ID_YES = 101, ID_NO, ID_EXIT, ID_ABOUT, ID_LINK, ID_CHECK = 200, ID_EDIT = 300,
        ID_CUSTOM = 400, ID_LIST, ID_TEXT, ID_ACTION, ID_BROWSE, ID_CONSOLE, ID_ICONPATH,
-       ID_PICK, ID_CLEAR, ID_ENABLE, ID_NEW, ID_DELETE, ID_PREVIEW, ID_ARGS, ID_DIR, ID_FOLDER };
+       ID_PICK, ID_CLEAR, ID_ENABLE, ID_NEW, ID_DELETE, ID_PREVIEW, ID_ARGS, ID_DIR, ID_FOLDER, ID_CLASSIC };
 
 typedef struct { const wchar_t *body; int done, result; } Dialog;
 
@@ -98,6 +99,8 @@ static void ShowChanges(HWND owner)
         L"and Drive\\Shell: the two Command Prompt entries and a DeveloperTools submenu. A "
         L"DeveloperTools submenu for files goes under *\\Shell. Unchecked items are removed. "
         L"Custom entries are named ZzDevMenu01 to ZzDevMenu10.\n\n"
+        L"The classic menu box creates or deletes a key for your user account under "
+        L"HKCU\\Software\\Classes\\CLSID\\\n{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}.\n\n"
         L"Your choices under HKLM\\Software\\DeveloperMenuModifier, an Apps && features entry, "
         L"and files in Program Files\\DeveloperMenuModifier.\n\n"
         L"Apply also removes the Apps && features entries and program copies of the "
@@ -214,7 +217,7 @@ static LRESULT CALLBACK WndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         } else if (wcschr(d->body, 1)) {
             DrawRich(dc, d->body, &r, TRUE);
         } else {
-            DrawTextW(dc, d->body, -1, &r, DT_WORDBREAK);
+            DrawTextW(dc, d->body, -1, &r, DT_WORDBREAK | DT_EDITCONTROL);
         }
         EndPaint(w, &ps);
         return 0;
@@ -275,7 +278,8 @@ static int ShowDialog(HWND owner, const wchar_t *caption, const wchar_t *body,
     if (wcschr(body, 1))
         r.bottom = DrawRich(dc, body, &r, FALSE);
     else
-        DrawTextW(dc, body, -1, &r, DT_WORDBREAK | DT_CALCRECT);
+        // DT_EDITCONTROL breaks over-long words, so this height matches what is drawn.
+        DrawTextW(dc, body, -1, &r, DT_WORDBREAK | DT_EDITCONTROL | DT_CALCRECT);
     ReleaseDC(NULL, dc);
     bodyHeight = r.bottom;
     height = S(28 + 52) + bodyHeight + S(28 + 46 + 28);
@@ -483,6 +487,105 @@ static bool InstallSelf() {
     bool ok = SetValue(un, L"DisplayName", L"Developer Menu Modifier");
     ok &= SetValue(un, L"UninstallString", L"\"" + target + L"\" /uninstall");
     return ok;
+}
+
+// ---- Classic right-click menu (Windows 11), for the current user ----
+
+#define CLASSIC_ROOT L"Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}"
+#define CLASSIC_KEY CLASSIC_ROOT L"\\InprocServer32"
+
+static bool ClassicEnabled() {
+    wchar_t value[8];
+    DWORD size = sizeof(value);
+    return RegGetValueW(HKEY_CURRENT_USER, CLASSIC_KEY, nullptr, RRF_RT_REG_SZ, nullptr,
+                        value, &size) == ERROR_SUCCESS && value[0] == 0;
+}
+
+// Also records the change, so Uninstall All only undoes what this program turned on.
+static bool SetClassic(bool on) {
+    bool ok = false;
+    if (on) {
+        HKEY key;
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, CLASSIC_KEY, 0, nullptr, 0, KEY_SET_VALUE,
+                            nullptr, &key, nullptr) == ERROR_SUCCESS) {
+            ok = RegSetValueExW(key, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(L""),
+                                sizeof(wchar_t)) == ERROR_SUCCESS;
+            RegCloseKey(key);
+        }
+    } else {
+        ok = DeleteKey(HKEY_CURRENT_USER, CLASSIC_ROOT);
+    }
+    if (ok) ok = SetValue(SETTINGS, L"ClassicMenu", on ? L"1" : L"0");
+    return ok;
+}
+
+// Counts Explorer processes in this session, optionally ending them.
+static int Explorers(bool end) {
+    DWORD mine = 0, theirs;
+    int count = 0;
+    PROCESSENTRY32W p = { sizeof(p) };
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return 0;
+    ProcessIdToSessionId(GetCurrentProcessId(), &mine);
+    if (Process32FirstW(snap, &p)) do {
+        if (lstrcmpiW(p.szExeFile, L"explorer.exe")) continue;
+        if (!ProcessIdToSessionId(p.th32ProcessID, &theirs) || theirs != mine) continue;
+        count++;
+        if (end) {
+            HANDLE h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, p.th32ProcessID);
+            if (h) {
+                TerminateProcess(h, 1);
+                WaitForSingleObject(h, 5000);
+                CloseHandle(h);
+            }
+        }
+    } while (Process32NextW(snap, &p));
+    CloseHandle(snap);
+    return count;
+}
+
+// This program runs as administrator. If Windows does not restart Explorer by itself,
+// it is started with the old shell's token so that it is not elevated.
+static bool RestartExplorer() {
+    HANDLE token = nullptr, copy = nullptr;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(GetShellWindow(), &pid);
+    HANDLE shell = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (shell) {
+        if (OpenProcessToken(shell, TOKEN_DUPLICATE, &token)) {
+            DuplicateTokenEx(token, MAXIMUM_ALLOWED, nullptr, SecurityImpersonation,
+                             TokenPrimary, &copy);
+            CloseHandle(token);
+        }
+        CloseHandle(shell);
+    }
+
+    Explorers(true);
+    Sleep(3000);
+    bool ok = Explorers(false) > 0;
+    if (!ok && copy) {
+        STARTUPINFOW si = { sizeof(si) };
+        PROCESS_INFORMATION pi = {};
+        const wstring path = Env(L"%SystemRoot%\\explorer.exe");
+        ok = CreateProcessWithTokenW(copy, 0, path.c_str(), nullptr, 0, nullptr, nullptr, &si, &pi);
+        if (ok) {
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+    }
+    if (copy) CloseHandle(copy);
+    return ok;
+}
+
+static void OfferRestart(HWND owner) {
+    if (ShowDialog(owner, TITLE,
+            L"Done. Restart Windows Explorer now to apply the classic menu change?\n\n"
+            L"\001FINISH\002 ALL file copies first.\n"
+            L"Your taskbar WILL \001DISAPPEAR\002 briefly and ALL open folder windows will close."
+            L"\n\nChoose NO to apply it at your next reboot.",
+            L"Yes", L"No", FALSE) == 1 && !RestartExplorer())
+        ShowDialog(owner, TITLE, L"Explorer did not start again. Press Ctrl+Shift+Esc, choose "
+                   L"Run new task and enter explorer.exe.", L"OK", NULL, FALSE);
 }
 
 static void Report(HWND owner, bool ok, const wchar_t* good)
@@ -1066,6 +1169,9 @@ static bool Apply(const Choice (&c)[ITEMS]) {
 
 static bool Uninstall() {
     bool ok = true;
+    wstring classic;  // read before the settings are deleted
+    if (GetValue(SETTINGS, L"ClassicMenu", classic) && classic == L"1")
+        ok &= DeleteKey(HKEY_CURRENT_USER, CLASSIC_ROOT);
     for (int i = 0; i < ITEMS; ++i)
         ok &= RemoveEntry(i);
     ok &= RemoveSubmenu();
@@ -1081,6 +1187,14 @@ static bool Uninstall() {
 
     RemoveFiles(L"DeveloperMenuModifier");
     return ok;
+}
+
+static void RemoveAll(HWND owner)
+{
+    const bool classic = ClassicEnabled();
+    const bool ok = Uninstall();
+    if (ok && classic && !ClassicEnabled()) OfferRestart(owner);
+    else Report(owner, ok, L"Done. The right-click menu entries were removed.");
 }
 
 static bool ConfirmUninstall(HWND owner)
@@ -1107,7 +1221,7 @@ static bool ReadWindow(HWND w, Choice (&c)[ITEMS])
 }
 
 // Main window: two columns of entries, so the rows keep a readable height.
-enum { ROWS = (ITEMS + 1) / 2, COLUMN = 600, MAIN_W = 1232, MAIN_H = 516 };
+enum { ROWS = (ITEMS + 1) / 2, COLUMN = 600, MAIN_W = 1232, MAIN_H = 550 };
 
 static LRESULT CALLBACK MainProc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 {
@@ -1125,21 +1239,23 @@ static LRESULT CALLBACK MainProc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         SetRect(&r, S(28), S(70), S(MAIN_W - 28), S(96));
         SetTextColor(dc, TEXT_COLOR);
         DrawTextW(dc, INTRO, lstrlenW(INTRO) - 1, &r, DT_SINGLELINE);
-        OffsetRect(&r, 0, S(26));
+        OffsetRect(&r, 0, S(60));  // leaves room for the classic menu box
         SetTextColor(dc, RED);
         DrawTextW(dc, RISK, lstrlenW(RISK) - 1, &r, DT_SINGLELINE | DT_CENTER);
         SetTextColor(dc, BLUE);
         for (int col = 0; col < 2; ++col) {
             const int left = 28 + col * COLUMN;
-            SetRect(&r, S(left), S(124), S(left + 200), S(150));
+            SetRect(&r, S(left), S(158), S(left + 200), S(184));
             DrawTextW(dc, L"Enable/Disable", -1, &r, DT_SINGLELINE);
-            SetRect(&r, S(left + 206), S(124), S(left + 576), S(150));
+            SetRect(&r, S(left + 206), S(158), S(left + 576), S(184));
             DrawTextW(dc, L"Menu Entry Text", -1, &r, DT_SINGLELINE);
         }
         SetTextColor(dc, RED);
-        SetRect(&r, S(28), S(386), S(MAIN_W - 28), S(438));
+        SetRect(&r, S(28), S(420), S(MAIN_W - 28), S(478));
         DrawTextW(dc, L"WARNING: Compile entries only work if their compilers (GCC, G++, Zig) "
-                      L"are installed and on your PATH.", -1, &r, DT_WORDBREAK);
+                      L"are installed and on your PATH.\n"
+                      L"WARNING: Open in WSL only works if Windows Subsystem for Linux (WSL) is "
+                      L"installed and a distribution is selected.", -1, &r, DT_WORDBREAK);
         EndPaint(w, &ps);
         return 0;
     }
@@ -1171,11 +1287,17 @@ static LRESULT CALLBACK MainProc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             Choice c[ITEMS];
             if (!ReadWindow(w, c))
                 ShowDialog(w, TITLE, L"Enter menu entry text for every enabled item.", L"OK", NULL, FALSE);
-            else
-                Report(w, Apply(c), L"Done. The right-click menu was updated.");
+            else {
+                const bool classic = IsDlgButtonChecked(w, ID_CLASSIC) == BST_CHECKED;
+                const bool changed = classic != ClassicEnabled();
+                bool ok = Apply(c);
+                if (ok && changed) ok = SetClassic(classic);
+                if (ok && changed) OfferRestart(w);
+                else Report(w, ok, L"Done. The right-click menu was updated.");
+            }
         } else if (id == ID_NO) {
             if (ConfirmUninstall(w)) {
-                Report(w, Uninstall(), L"Done. The right-click menu entries were removed.");
+                RemoveAll(w);
                 DestroyWindow(w);
             }
         } else if (id == ID_CUSTOM) {
@@ -1233,8 +1355,20 @@ static void RunMainWindow(HINSTANCE instance)
 
     Choice c[ITEMS];
     Load(c);
+    const wchar_t* label = L"Enable classic right-click menu (Windows 11)";
+    HWND box = Control(w, L"BUTTON", label, BS_AUTOCHECKBOX, ID_CLASSIC, 0, 98, 0, 30);
+    // Sized to its text so that it is centered above the risk warning.
+    HDC dc = GetDC(w);
+    HGDIOBJ old = SelectObject(dc, bodyFont);
+    SIZE text;
+    GetTextExtentPoint32W(dc, label, lstrlenW(label), &text);
+    SelectObject(dc, old);
+    ReleaseDC(w, dc);
+    const int width = text.cx + S(28);  // room for the box itself
+    SetWindowPos(box, NULL, (S(MAIN_W) - width) / 2, S(98), width, S(30), SWP_NOZORDER);
+    CheckDlgButton(w, ID_CLASSIC, ClassicEnabled() ? BST_CHECKED : BST_UNCHECKED);
     for (int i = 0; i < ITEMS; ++i) {
-        const int x = 28 + (i / ROWS) * COLUMN, y = 152 + (i % ROWS) * 36;
+        const int x = 28 + (i / ROWS) * COLUMN, y = 186 + (i % ROWS) * 36;
         Control(w, L"BUTTON", ITEM[i].name, BS_AUTOCHECKBOX, ID_CHECK + i, x, y, 200, 30);
         HWND edit = Control(w, L"EDIT", c[i].text.c_str(), ES_AUTOHSCROLL, ID_EDIT + i,
                             x + 206, y, 370, 30, WS_EX_CLIENTEDGE);
@@ -1242,10 +1376,10 @@ static void RunMainWindow(HINSTANCE instance)
         CheckDlgButton(w, ID_CHECK + i, c[i].on ? BST_CHECKED : BST_UNCHECKED);
         EnableWindow(edit, c[i].on);
     }
-    Control(w, L"BUTTON", L"Custom Entries", BS_OWNERDRAW, ID_CUSTOM, 28, 450, 200, 46);
-    HWND link = Control(w, L"BUTTON", L"", BS_OWNERDRAW, ID_LINK, 250, 450, 256, 46);
-    Control(w, L"BUTTON", L"Uninstall All", BS_OWNERDRAW, ID_NO, 932, 450, 140, 46);
-    Control(w, L"BUTTON", L"Apply", BS_OWNERDRAW, ID_YES, 1084, 450, 120, 46);
+    Control(w, L"BUTTON", L"Custom Entries", BS_OWNERDRAW, ID_CUSTOM, 28, 484, 200, 46);
+    HWND link = Control(w, L"BUTTON", L"", BS_OWNERDRAW, ID_LINK, 250, 484, 256, 46);
+    Control(w, L"BUTTON", L"Uninstall All", BS_OWNERDRAW, ID_NO, 932, 484, 140, 46);
+    Control(w, L"BUTTON", L"Apply", BS_OWNERDRAW, ID_YES, 1084, 484, 120, 46);
 
     ShowWindow(w, SW_SHOW);
     SetForegroundWindow(w);
@@ -1295,7 +1429,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show)
 
     if (wstring(args) == L"/uninstall") {
         if (ConfirmUninstall(NULL))
-            Report(NULL, Uninstall(), L"Done. The right-click menu entries were removed.");
+            RemoveAll(NULL);
         return 0;
     }
 
