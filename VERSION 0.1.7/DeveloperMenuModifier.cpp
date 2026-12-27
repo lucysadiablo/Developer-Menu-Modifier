@@ -99,7 +99,7 @@ static void ShowChanges(HWND owner)
         L"and Drive\\Shell: the two Command Prompt entries and a DeveloperTools submenu. A "
         L"DeveloperTools submenu for files goes under *\\Shell. Unchecked items are removed. "
         L"Custom entries are named ZzDevMenu01 to ZzDevMenu10.\n\n"
-        L"The classic menu box creates or deletes a key for your user account under "
+        L"The classic menu button creates or deletes a key for your user account under "
         L"HKCU\\Software\\Classes\\CLSID\\\n{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}.\n\n"
         L"Your choices under HKLM\\Software\\DeveloperMenuModifier, an Apps && features entry, "
         L"and files in Program Files\\DeveloperMenuModifier.\n\n"
@@ -1223,6 +1223,13 @@ static bool ReadWindow(HWND w, Choice (&c)[ITEMS])
 // Main window: two columns of entries, so the rows keep a readable height.
 enum { ROWS = (ITEMS + 1) / 2, COLUMN = 600, MAIN_W = 1232, MAIN_H = 550 };
 
+// Labels the button with what a click will do, going by the registry.
+static void ShowClassicState(HWND w) {
+    SetDlgItemTextW(w, ID_CLASSIC, ClassicEnabled() ? L"Disable Classic Menu"
+                                                    : L"Enable Classic Menu");
+    InvalidateRect(GetDlgItem(w, ID_CLASSIC), NULL, TRUE);
+}
+
 static LRESULT CALLBACK MainProc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
@@ -1239,7 +1246,7 @@ static LRESULT CALLBACK MainProc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         SetRect(&r, S(28), S(70), S(MAIN_W - 28), S(96));
         SetTextColor(dc, TEXT_COLOR);
         DrawTextW(dc, INTRO, lstrlenW(INTRO) - 1, &r, DT_SINGLELINE);
-        OffsetRect(&r, 0, S(60));  // leaves room for the classic menu box
+        OffsetRect(&r, 0, S(60));  // leaves room for the classic menu button
         SetTextColor(dc, RED);
         DrawTextW(dc, RISK, lstrlenW(RISK) - 1, &r, DT_SINGLELINE | DT_CENTER);
         SetTextColor(dc, BLUE);
@@ -1259,6 +1266,9 @@ static LRESULT CALLBACK MainProc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         EndPaint(w, &ps);
         return 0;
     }
+    case WM_ACTIVATE:
+        ShowClassicState(w);  // the setting may have been changed elsewhere
+        break;
     case WM_CTLCOLORSTATIC:
         SetBkColor((HDC)wp, RGB(255, 255, 255));
         return (LRESULT)GetStockObject(WHITE_BRUSH);
@@ -1278,7 +1288,8 @@ static LRESULT CALLBACK MainProc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         int id = LOWORD(wp);
         if (id == IDOK) {  /* Enter presses only the focused button */
             id = GetDlgCtrlID(GetFocus());
-            if (id != ID_YES && id != ID_NO && id != ID_LINK && id != ID_CUSTOM) return 0;
+            if (id != ID_YES && id != ID_NO && id != ID_LINK && id != ID_CUSTOM &&
+                id != ID_CLASSIC) return 0;
         }
         if (id >= ID_CHECK && id < ID_CHECK + static_cast<int>(ITEMS)) {
             EnableWindow(GetDlgItem(w, id - ID_CHECK + ID_EDIT),
@@ -1287,19 +1298,18 @@ static LRESULT CALLBACK MainProc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             Choice c[ITEMS];
             if (!ReadWindow(w, c))
                 ShowDialog(w, TITLE, L"Enter menu entry text for every enabled item.", L"OK", NULL, FALSE);
-            else {
-                const bool classic = IsDlgButtonChecked(w, ID_CLASSIC) == BST_CHECKED;
-                const bool changed = classic != ClassicEnabled();
-                bool ok = Apply(c);
-                if (ok && changed) ok = SetClassic(classic);
-                if (ok && changed) OfferRestart(w);
-                else Report(w, ok, L"Done. The right-click menu was updated.");
-            }
+            else
+                Report(w, Apply(c), L"Done. The right-click menu was updated.");
         } else if (id == ID_NO) {
             if (ConfirmUninstall(w)) {
                 RemoveAll(w);
                 DestroyWindow(w);
             }
+        } else if (id == ID_CLASSIC) {
+            const bool ok = SetClassic(!ClassicEnabled());  // takes effect without Apply
+            ShowClassicState(w);
+            if (ok) OfferRestart(w);
+            else Report(w, false, L"");
         } else if (id == ID_CUSTOM) {
             ShowEditor(w);
         } else if (id == ID_LINK) {
@@ -1355,18 +1365,8 @@ static void RunMainWindow(HINSTANCE instance)
 
     Choice c[ITEMS];
     Load(c);
-    const wchar_t* label = L"Enable classic right-click menu (Windows 11)";
-    HWND box = Control(w, L"BUTTON", label, BS_AUTOCHECKBOX, ID_CLASSIC, 0, 98, 0, 30);
-    // Sized to its text so that it is centered above the risk warning.
-    HDC dc = GetDC(w);
-    HGDIOBJ old = SelectObject(dc, bodyFont);
-    SIZE text;
-    GetTextExtentPoint32W(dc, label, lstrlenW(label), &text);
-    SelectObject(dc, old);
-    ReleaseDC(w, dc);
-    const int width = text.cx + S(28);  // room for the box itself
-    SetWindowPos(box, NULL, (S(MAIN_W) - width) / 2, S(98), width, S(30), SWP_NOZORDER);
-    CheckDlgButton(w, ID_CLASSIC, ClassicEnabled() ? BST_CHECKED : BST_UNCHECKED);
+    Control(w, L"BUTTON", L"", BS_OWNERDRAW, ID_CLASSIC, (MAIN_W - 240) / 2, 97, 240, 32);
+    ShowClassicState(w);
     for (int i = 0; i < ITEMS; ++i) {
         const int x = 28 + (i / ROWS) * COLUMN, y = 186 + (i % ROWS) * 36;
         Control(w, L"BUTTON", ITEM[i].name, BS_AUTOCHECKBOX, ID_CHECK + i, x, y, 200, 30);
