@@ -24,8 +24,8 @@ Include as much of the following as you can:
 
 ### What to expect
 
-- We aim to acknowledge your report within **3 business days**.
-- We aim to send a status update at least every **7 days** until the report is resolved.
+- I aim to acknowledge your report within **3 business days**.
+- I aim to send a status update at least every **7 days** until the report is resolved.
 
 **If the vulnerability is accepted,** we will work on a fix for the supported versions, tell you the expected timeline and note in the issue when it is released. We will credit you if you wish.
 
