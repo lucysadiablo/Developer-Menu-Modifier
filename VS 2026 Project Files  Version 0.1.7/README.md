@@ -6,6 +6,8 @@ A Windows utility that adds developer shortcuts to the right-click menu, written
 
 - Open Windows Terminal (PowerShell) or Command Prompt in the current folder, normally or as administrator
 - Compile with GCC, G++ or Zig from the menu
+- Copy generic compiler option files with **Make Files**, without overwriting existing files
+- Enable **Program Templates** to add a **Templates** submenu with `main.c`, `main.cpp` and `main.zig` Hello World starters
 - Copy a path, open a folder in WSL, get a file’s SHA-256 hash or open Device Manager
 - Rename or turn off individual entries, and add up to 10 custom ones
 - Switch the Windows 11 classic right-click menu on or off

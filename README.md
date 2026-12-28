@@ -24,19 +24,12 @@ Adds Command Prompt entries, a **Developer Tools** submenu, and your own custom 
 | Open in WSL | Opens the folder in WSL | ✓ | |
 | SHA256 | Shows the SHA-256 hash and copies it | | ✓ |
 | Device Manager | Opens Device Manager | ✓ | |
-| Make Files | Make files with Generic Templates |
+| Make files | Opens a submenu with `gcc.make`, `gpp.make` and `zig.make` options | ✓ | |
+| Program Templates | Opens the **Templates** submenu with `main.c`, `main.cpp` and `main.zig` | ✓ | |
 
 On Windows 11, look under **Show more options**, or enable the classic menu.
 
-
-## Make Files
-
-This add the selected make file to the current directory. There is a generic makefile for GCC, GPP, and Zig.
-The Options are generic and might need to be changed do that your program compiles correctly.
-
- - GCC: -Wall -Wextra main.c -o main.exe
- - GPP: -std=c++17 -Wall -Wextra main.cpp -o main.exe
- - ZIG: build-exe main.zig
+The **Make files** options copy the selected compiler-options file into the folder without overwriting an existing file. **Templates** offers a separate Hello World source file for C, C++ or Zig; each action creates only its selected file and does not overwrite existing files.
 
 ## Classic right-click menu
 

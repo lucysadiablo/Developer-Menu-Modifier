@@ -35,7 +35,8 @@ static const wchar_t* OLD_SETTINGS = L"Software\\RightClickHere";  // former nam
 static const wchar_t* ROOTS[] = { L"Directory\\Shell\\", L"Directory\\Background\\Shell\\", L"Drive\\Shell\\" };
 
 // The Command Prompt entries are top level. The rest go in the Developer Tools submenu.
-enum { TERMINAL, ADMIN, CMD, CMDADMIN, GCC, GXX, ZIG, COPYPATH, WSL, SHA, DEVMGR, ITEMS };
+enum { TERMINAL, ADMIN, CMD, CMDADMIN, GCC, GXX, ZIG, COPYPATH, WSL, SHA, DEVMGR,
+       MAKEFILES, PROGRAM_TEMPLATES, ITEMS };
 static const wchar_t* SUBMENU = L"DeveloperTools";
 static const wchar_t* FILE_ROOT = L"*\\Shell\\";
 struct Item { const wchar_t *key, *name, *text; };
@@ -51,6 +52,8 @@ static const Item ITEM[ITEMS] = {
     { L"OpenInWsl",                L"Open in WSL",      L"Open Folder in WSL" },
     { L"CalculateSha256",          L"SHA256",           L"Calculate SHA256" },
     { L"OpenDeviceManager",        L"Device Manager",   L"Open Device Manager" },
+    { L"MakeFilesHere",            L"Make files",       L"Make files" },
+    { L"ProgramTemplates",         L"Program Templates", L"Program Templates" },
 };
 struct Choice { bool on; std::wstring text; };
 
@@ -434,6 +437,8 @@ static void RemoveFiles(const wchar_t* name) {
     wstring dir = Env(L"%ProgramW6432%\\") + name;
     wstring exe = dir + L"\\" + name + L".exe";
     DeleteFileW((dir + L"\\build.cmd").c_str());
+    for (const wchar_t* file : { L"\\gcc.make", L"\\gpp.make", L"\\zig.make" })
+        DeleteFileW((dir + file).c_str());
     DeleteFileW((dir + L"\\compile.ico").c_str());
     DeleteFileW((dir + L"\\open-in-wsl.ico").c_str());
     DeleteFileW((dir + L"\\sha256.ico").c_str());
@@ -466,6 +471,74 @@ static bool WriteData(const wstring& path, const void* data, DWORD size) {
     return saved && written == size;
 }
 
+struct Template { const wchar_t* file; const char* body; };
+static const Template TEMPLATES[] = {
+    { L"gcc.make", "-Wall\r\n-Wextra\r\nmain.c\r\n-o main.exe\r\n" },
+    { L"gpp.make", "-std=c++17\r\n-Wall\r\n-Wextra\r\nmain.cpp\r\n-o main.exe\r\n" },
+    { L"zig.make", "build-exe main.zig\r\n" },
+};
+
+static bool CopyMakeTemplate(const wstring& dir, const wchar_t* name) {
+    DWORD attributes = GetFileAttributesW(dir.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        SetLastError(attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_DIRECTORY);
+        return false;
+    }
+
+    bool known = false;
+    for (const Template& t : TEMPLATES)
+        if (lstrcmpW(name, t.file) == 0) { known = true; break; }
+    if (!known) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return false;
+    }
+
+    const wstring source = InstallDir() + L"\\" + name;
+    const wstring target = dir + L"\\" + name;
+    if (CopyFileW(source.c_str(), target.c_str(), TRUE)) return true;
+    const DWORD error = GetLastError();
+    if (error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS) return true;
+    SetLastError(error);
+    return false;
+}
+
+static bool WriteTemplates() {
+    bool ok = true;
+    for (const Template& t : TEMPLATES)
+        ok &= WriteData(InstallDir() + L"\\" + t.file, t.body, (DWORD)strlen(t.body));
+    return ok;
+}
+
+static bool AddMakeFiles(const wstring& key, const wstring& text, const wstring& icon) {
+    bool ok = SetValue(key, L"MUIVerb", text);
+    ok &= SetValue(key, L"SubCommands", L"");
+    ok &= SetValue(key, L"Icon", icon, REG_EXPAND_SZ);
+    for (const Template& t : TEMPLATES) {
+        const wstring item = key + L"\\shell\\" + t.file;
+        const wstring command = L"\"" + InstallDir() +
+            L"\\DeveloperMenuModifier.exe\" /copy-make-template \"%V.\" \"" + t.file + L"\"";
+        ok &= SetValue(item, nullptr, t.file);
+        ok &= SetValue(item, L"Icon", icon, REG_EXPAND_SZ);
+        ok &= SetValue(item + L"\\command", nullptr, command);
+    }
+    return ok;
+}
+
+static bool AddProgramTemplates(const wstring& key, const wstring& icon) {
+    bool ok = SetValue(key, L"MUIVerb", L"Templates");
+    ok &= SetValue(key, L"SubCommands", L"");
+    ok &= SetValue(key, L"Icon", icon, REG_EXPAND_SZ);
+    for (const wchar_t* file : { L"main.c", L"main.cpp", L"main.zig" }) {
+        const wstring item = key + L"\\shell\\" + file;
+        const wstring command = L"\"" + InstallDir() +
+            L"\\DeveloperMenuModifier.exe\" /create-hello-world \"%V.\" \"" + file + L"\"";
+        ok &= SetValue(item, nullptr, file);
+        ok &= SetValue(item, L"Icon", icon, REG_EXPAND_SZ);
+        ok &= SetValue(item + L"\\command", nullptr, command);
+    }
+    return ok;
+}
+
 static bool WriteBuildScript(const wstring& path) {
     const char script[] =
         "@echo off\r\n"
@@ -474,6 +547,65 @@ static bool WriteBuildScript(const wstring& path) {
         "echo.\r\n"
         "pause\r\n";
     return WriteData(path, script, sizeof(script) - 1);
+}
+
+static bool WriteNewData(const wstring& path, const void* data, DWORD size) {
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    BOOL saved = WriteFile(file, data, size, &written, nullptr);
+    DWORD error = saved && written == size ? ERROR_SUCCESS
+                  : saved ? ERROR_WRITE_FAULT : GetLastError();
+    if (!CloseHandle(file) && error == ERROR_SUCCESS) error = GetLastError();
+    if (error != ERROR_SUCCESS) {
+        DeleteFileW(path.c_str());
+        SetLastError(error);
+        return false;
+    }
+    return true;
+}
+
+static bool CreateHelloWorldFile(const wstring& dir, const wchar_t* name) {
+    DWORD attributes = GetFileAttributesW(dir.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        SetLastError(attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_DIRECTORY);
+        return false;
+    }
+
+    static const char c[] =
+        "#include <stdio.h>\n\n"
+        "int main(void) {\n"
+        "    printf(\"Hello, world!\\n\");\n"
+        "    return 0;\n"
+        "}\n";
+    static const char cpp[] =
+        "#include <iostream>\n\n"
+        "int main() {\n"
+        "    std::cout << \"Hello, world!\\n\";\n"
+        "    return 0;\n"
+        "}\n";
+    static const char zig[] =
+        "const std = @import(\"std\");\n\n"
+        "pub fn main() void {\n"
+        "    std.debug.print(\"Hello, world!\\n\", .{});\n"
+        "}\n";
+    const char* text = nullptr;
+    size_t size = 0;
+    if (lstrcmpW(name, L"main.c") == 0) {
+        text = c;
+        size = sizeof(c) - 1;
+    } else if (lstrcmpW(name, L"main.cpp") == 0) {
+        text = cpp;
+        size = sizeof(cpp) - 1;
+    } else if (lstrcmpW(name, L"main.zig") == 0) {
+        text = zig;
+        size = sizeof(zig) - 1;
+    } else {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return false;
+    }
+    return WriteNewData(dir + L"\\" + name, text, static_cast<DWORD>(size));
 }
 
 // Keeps a copy of this program and lists it in Apps & features.
@@ -1097,6 +1229,8 @@ static bool AddSubmenu(const wchar_t* root, bool file, const Choice (&c)[ITEMS],
         }
         // The number keeps the entries in this order.
         const wstring key = parent + L"\\shell\\" + std::to_wstring(10 + i) + ITEM[i].key;
+        if (i == MAKEFILES) { ok &= AddMakeFiles(key, c[i].text, icons[i]); continue; }
+        if (i == PROGRAM_TEMPLATES) { ok &= AddProgramTemplates(key, icons[i]); continue; }
         ok &= SetValue(key, nullptr, c[i].text);
         ok &= SetValue(key, L"Icon", icons[i], REG_EXPAND_SZ);
         wstring command = commands[i];
@@ -1130,6 +1264,8 @@ static bool Apply(const Choice (&c)[ITEMS]) {
         LR"cmd(cmd.exe /d /c wsl.exe --cd "%V." || pause)cmd",
         LR"cmd(cmd.exe /d /c set "F=%1" && powershell.exe -NoProfile -NoExit -Command "$h = (Get-FileHash -LiteralPath $env:F -Algorithm SHA256).Hash; Set-Clipboard -Value $h; $env:F; $h; 'Copied to the clipboard.'")cmd",
         L"control.exe /name Microsoft.DeviceManager",
+        L"",  // Make files has a submenu instead of a command
+        L"",  // Program Templates has a submenu instead of a command
     };
     const wstring psIcon = L"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe,0";
     const wstring cmdIcon = L"%SystemRoot%\\System32\\cmd.exe,0";
@@ -1145,7 +1281,9 @@ static bool Apply(const Choice (&c)[ITEMS]) {
         wslIcon,
         shaIcon,
         L"%SystemRoot%\\System32\\shell32.dll,15",  // computer
+        compileIcon, compileIcon,
     };
+    ok &= WriteTemplates();
     ok &= RemoveSubmenu();
 
     for (int i = 0; i < ITEMS; ++i) {
@@ -1221,7 +1359,7 @@ static bool ReadWindow(HWND w, Choice (&c)[ITEMS])
 }
 
 // Main window: two columns of entries, so the rows keep a readable height.
-enum { ROWS = (ITEMS + 1) / 2, COLUMN = 600, MAIN_W = 1232, MAIN_H = 550 };
+enum { ROWS = (ITEMS + 1) / 2, COLUMN = 644, MAIN_W = 1320, MAIN_H = 550 };
 
 // Labels the button with what a click will do, going by the registry.
 static void ShowClassicState(HWND w) {
@@ -1252,13 +1390,13 @@ static LRESULT CALLBACK MainProc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         SetTextColor(dc, BLUE);
         for (int col = 0; col < 2; ++col) {
             const int left = 28 + col * COLUMN;
-            SetRect(&r, S(left), S(158), S(left + 200), S(184));
+            SetRect(&r, S(left), S(158), S(left + 250), S(184));
             DrawTextW(dc, L"Enable/Disable", -1, &r, DT_SINGLELINE);
-            SetRect(&r, S(left + 206), S(158), S(left + 576), S(184));
+            SetRect(&r, S(left + 256), S(158), S(left + 626), S(184));
             DrawTextW(dc, L"Menu Entry Text", -1, &r, DT_SINGLELINE);
         }
         SetTextColor(dc, RED);
-        SetRect(&r, S(28), S(420), S(MAIN_W - 28), S(478));
+        SetRect(&r, S(28), S(438), S(MAIN_W - 28), S(478));
         DrawTextW(dc, L"WARNING: Compile entries only work if their compilers (GCC, G++, Zig) "
                       L"are installed and on your PATH.\n"
                       L"WARNING: Open in WSL only works if Windows Subsystem for Linux (WSL) is "
@@ -1369,17 +1507,17 @@ static void RunMainWindow(HINSTANCE instance)
     ShowClassicState(w);
     for (int i = 0; i < ITEMS; ++i) {
         const int x = 28 + (i / ROWS) * COLUMN, y = 186 + (i % ROWS) * 36;
-        Control(w, L"BUTTON", ITEM[i].name, BS_AUTOCHECKBOX, ID_CHECK + i, x, y, 200, 30);
+        Control(w, L"BUTTON", ITEM[i].name, BS_AUTOCHECKBOX, ID_CHECK + i, x, y, 250, 30);
         HWND edit = Control(w, L"EDIT", c[i].text.c_str(), ES_AUTOHSCROLL, ID_EDIT + i,
-                            x + 206, y, 370, 30, WS_EX_CLIENTEDGE);
+                            x + 256, y, 370, 30, WS_EX_CLIENTEDGE);
         SendMessageW(edit, EM_SETLIMITTEXT, 80, 0);
         CheckDlgButton(w, ID_CHECK + i, c[i].on ? BST_CHECKED : BST_UNCHECKED);
         EnableWindow(edit, c[i].on);
     }
     Control(w, L"BUTTON", L"Custom Entries", BS_OWNERDRAW, ID_CUSTOM, 28, 484, 200, 46);
     HWND link = Control(w, L"BUTTON", L"", BS_OWNERDRAW, ID_LINK, 250, 484, 256, 46);
-    Control(w, L"BUTTON", L"Uninstall All", BS_OWNERDRAW, ID_NO, 932, 484, 140, 46);
-    Control(w, L"BUTTON", L"Apply", BS_OWNERDRAW, ID_YES, 1084, 484, 120, 46);
+    Control(w, L"BUTTON", L"Uninstall All", BS_OWNERDRAW, ID_NO, 1020, 484, 140, 46);
+    Control(w, L"BUTTON", L"Apply", BS_OWNERDRAW, ID_YES, 1172, 484, 120, 46);
 
     ShowWindow(w, SW_SHOW);
     SetForegroundWindow(w);
@@ -1399,6 +1537,38 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show)
     WNDCLASSW wc = { 0 };
     HDC dc;
 	wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(1));
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argv && argc > 1 && lstrcmpiW(argv[1], L"/create-hello-world") == 0) {
+        bool ok = false;
+        DWORD error = ERROR_INVALID_PARAMETER;
+        if (argc == 4) {
+            ok = CreateHelloWorldFile(argv[2], argv[3]);
+            error = ok ? ERROR_SUCCESS : GetLastError();
+        }
+        if (ok) {
+            LocalFree(argv);
+            return 0;
+        }
+        const wchar_t* message = error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS
+            ? L"That source file already exists. The existing file was not overwritten."
+            : L"Could not create the Hello World source file. No existing file was overwritten.";
+        LocalFree(argv);
+        MessageBoxW(nullptr, message, TITLE, MB_OK | MB_ICONERROR);
+        return 0;
+    }
+    if (argv && argc > 1 && lstrcmpiW(argv[1], L"/copy-make-template") == 0) {
+        bool ok = argc == 4 && CopyMakeTemplate(argv[2], argv[3]);
+        if (ok) {
+            LocalFree(argv);
+            return 0;
+        }
+        LocalFree(argv);
+        MessageBoxW(nullptr, L"Could not copy the Make file. Existing files were not overwritten.",
+                    TITLE, MB_OK | MB_ICONERROR);
+        return 0;
+    }
+    if (argv) LocalFree(argv);
     // Administrator rights are needed; ask for them if missing.
     HANDLE token;
     TOKEN_ELEVATION elevation = {};
