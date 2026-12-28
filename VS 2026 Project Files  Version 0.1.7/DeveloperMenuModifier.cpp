@@ -1359,7 +1359,7 @@ static bool ReadWindow(HWND w, Choice (&c)[ITEMS])
 }
 
 // Main window: two columns of entries, so the rows keep a readable height.
-enum { ROWS = (ITEMS + 1) / 2, COLUMN = 644, MAIN_W = 1320, MAIN_H = 550 };
+enum { ROWS = (ITEMS + 1) / 2, COLUMN = 644, MAIN_W = 1320, MAIN_H = 582 };
 
 // Labels the button with what a click will do, going by the registry.
 static void ShowClassicState(HWND w) {
@@ -1396,11 +1396,12 @@ static LRESULT CALLBACK MainProc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             DrawTextW(dc, L"Menu Entry Text", -1, &r, DT_SINGLELINE);
         }
         SetTextColor(dc, RED);
-        SetRect(&r, S(28), S(438), S(MAIN_W - 28), S(478));
-        DrawTextW(dc, L"WARNING: Compile entries only work if their compilers (GCC, G++, Zig) "
+        SetRect(&r, S(28), S(438), S(MAIN_W - 28), S(512));
+        DrawTextW(dc, L"WARNING\n"
+                      L"Compile entries only work if their compilers (GCC, G++, Zig) "
                       L"are installed and on your PATH.\n"
-                      L"WARNING: Open in WSL only works if Windows Subsystem for Linux (WSL) is "
-                      L"installed and a distribution is selected.", -1, &r, DT_WORDBREAK);
+                      L"Open in WSL only works if Windows Subsystem for Linux (WSL) is "
+                      L"installed and a distribution is selected.", -1, &r, DT_CENTER | DT_WORDBREAK);
         EndPaint(w, &ps);
         return 0;
     }
@@ -1514,10 +1515,10 @@ static void RunMainWindow(HINSTANCE instance)
         CheckDlgButton(w, ID_CHECK + i, c[i].on ? BST_CHECKED : BST_UNCHECKED);
         EnableWindow(edit, c[i].on);
     }
-    Control(w, L"BUTTON", L"Custom Entries", BS_OWNERDRAW, ID_CUSTOM, 28, 484, 200, 46);
-    HWND link = Control(w, L"BUTTON", L"", BS_OWNERDRAW, ID_LINK, 250, 484, 256, 46);
-    Control(w, L"BUTTON", L"Uninstall All", BS_OWNERDRAW, ID_NO, 1020, 484, 140, 46);
-    Control(w, L"BUTTON", L"Apply", BS_OWNERDRAW, ID_YES, 1172, 484, 120, 46);
+    Control(w, L"BUTTON", L"Custom Entries", BS_OWNERDRAW, ID_CUSTOM, 28, 516, 200, 46);
+    HWND link = Control(w, L"BUTTON", L"", BS_OWNERDRAW, ID_LINK, 250, 516, 256, 46);
+    Control(w, L"BUTTON", L"Uninstall All", BS_OWNERDRAW, ID_NO, 1020, 516, 140, 46);
+    Control(w, L"BUTTON", L"Apply", BS_OWNERDRAW, ID_YES, 1172, 516, 120, 46);
 
     ShowWindow(w, SW_SHOW);
     SetForegroundWindow(w);

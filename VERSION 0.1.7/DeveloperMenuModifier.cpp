@@ -123,7 +123,7 @@ static void DrawLink(const DRAWITEMSTRUCT *d)
     FillRect(d->hDC, &r, (HBRUSH)GetStockObject(WHITE_BRUSH));
     SetBkMode(d->hDC, TRANSPARENT);
     SetTextColor(d->hDC, BLUE);
-    DrawTextW(d->hDC, L"See exactly what this changes", -1, &r, DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(d->hDC, L"See exactly what THIS changes", -1, &r, DT_VCENTER | DT_SINGLELINE);
     if (d->itemState & ODS_FOCUS) {
         SetTextColor(d->hDC, TEXT_COLOR);
         DrawFocusRect(d->hDC, &r);
@@ -471,6 +471,84 @@ static bool WriteData(const wstring& path, const void* data, DWORD size) {
     return saved && written == size;
 }
 
+struct Template { const wchar_t* file; const char* body; };
+static const Template TEMPLATES[] = {
+    { L"gcc.make", "-Wall\r\n-Wextra\r\nmain.c\r\n-o main.exe\r\n" },
+    { L"gpp.make", "-std=c++17\r\n-Wall\r\n-Wextra\r\nmain.cpp\r\n-o main.exe\r\n" },
+    { L"zig.make", "build-exe main.zig\r\n" },
+};
+
+static bool CopyMakeTemplate(const wstring& dir, const wchar_t* name) {
+    DWORD attributes = GetFileAttributesW(dir.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        SetLastError(attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_DIRECTORY);
+        return false;
+    }
+
+    bool known = false;
+    for (const Template& t : TEMPLATES)
+        if (lstrcmpW(name, t.file) == 0) { known = true; break; }
+    if (!known) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return false;
+    }
+
+    const wstring source = InstallDir() + L"\\" + name;
+    const wstring target = dir + L"\\" + name;
+    if (CopyFileW(source.c_str(), target.c_str(), TRUE)) return true;
+    const DWORD error = GetLastError();
+    if (error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS) return true;
+    SetLastError(error);
+    return false;
+}
+
+static bool WriteTemplates() {
+    bool ok = true;
+    for (const Template& t : TEMPLATES)
+        ok &= WriteData(InstallDir() + L"\\" + t.file, t.body, (DWORD)strlen(t.body));
+    return ok;
+}
+
+static bool AddMakeFiles(const wstring& key, const wstring& text, const wstring& icon) {
+    bool ok = SetValue(key, L"MUIVerb", text);
+    ok &= SetValue(key, L"SubCommands", L"");
+    ok &= SetValue(key, L"Icon", icon, REG_EXPAND_SZ);
+    for (const Template& t : TEMPLATES) {
+        const wstring item = key + L"\\shell\\" + t.file;
+        const wstring command = L"\"" + InstallDir() +
+            L"\\DeveloperMenuModifier.exe\" /copy-make-template \"%V.\" \"" + t.file + L"\"";
+        ok &= SetValue(item, nullptr, t.file);
+        ok &= SetValue(item, L"Icon", icon, REG_EXPAND_SZ);
+        ok &= SetValue(item + L"\\command", nullptr, command);
+    }
+    return ok;
+}
+
+static bool AddProgramTemplates(const wstring& key, const wstring& icon) {
+    bool ok = SetValue(key, L"MUIVerb", L"Templates");
+    ok &= SetValue(key, L"SubCommands", L"");
+    ok &= SetValue(key, L"Icon", icon, REG_EXPAND_SZ);
+    for (const wchar_t* file : { L"main.c", L"main.cpp", L"main.zig" }) {
+        const wstring item = key + L"\\shell\\" + file;
+        const wstring command = L"\"" + InstallDir() +
+            L"\\DeveloperMenuModifier.exe\" /create-hello-world \"%V.\" \"" + file + L"\"";
+        ok &= SetValue(item, nullptr, file);
+        ok &= SetValue(item, L"Icon", icon, REG_EXPAND_SZ);
+        ok &= SetValue(item + L"\\command", nullptr, command);
+    }
+    return ok;
+}
+
+static bool WriteBuildScript(const wstring& path) {
+    const char script[] =
+        "@echo off\r\n"
+        "pushd \"%~1\"\r\n"
+        "for /f \"usebackq delims=\" %%a in (\"zig.make\") do call zig %%a\r\n"
+        "echo.\r\n"
+        "pause\r\n";
+    return WriteData(path, script, sizeof(script) - 1);
+}
+
 static bool WriteNewData(const wstring& path, const void* data, DWORD size) {
     HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
                               FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -528,87 +606,6 @@ static bool CreateHelloWorldFile(const wstring& dir, const wchar_t* name) {
         return false;
     }
     return WriteNewData(dir + L"\\" + name, text, static_cast<DWORD>(size));
-}
-
-// Starter files for the compile entries. gcc and g++ read theirs as arguments
-// (@file), and build.cmd runs each line of zig.make as a zig command.
-struct Template { const wchar_t* file; const char* body; };
-static const Template TEMPLATES[] = {
-    { L"gcc.make", "-Wall\r\n-Wextra\r\nmain.c\r\n-o main.exe\r\n" },
-    { L"gpp.make", "-std=c++17\r\n-Wall\r\n-Wextra\r\nmain.cpp\r\n-o main.exe\r\n" },
-    { L"zig.make", "build-exe main.zig\r\n" },
-};
-
-static bool CopyMakeTemplate(const wstring& dir, const wchar_t* name) {
-    DWORD attributes = GetFileAttributesW(dir.c_str());
-    if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
-        SetLastError(attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_DIRECTORY);
-        return false;
-    }
-
-    bool known = false;
-    for (const Template& t : TEMPLATES)
-        if (lstrcmpW(name, t.file) == 0) { known = true; break; }
-    if (!known) {
-        SetLastError(ERROR_INVALID_PARAMETER);
-        return false;
-    }
-
-    const wstring source = InstallDir() + L"\\" + name;
-    const wstring target = dir + L"\\" + name;
-    if (CopyFileW(source.c_str(), target.c_str(), TRUE)) return true;
-    const DWORD error = GetLastError();
-    if (error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS) return true;
-    SetLastError(error);
-    return false;
-}
-
-static bool WriteTemplates() {
-    bool ok = true;
-    for (const Template& t : TEMPLATES)
-        ok &= WriteData(InstallDir() + L"\\" + t.file, t.body, (DWORD)strlen(t.body));
-    return ok;
-}
-
-// The Make files entry has its own submenu. An existing file is never overwritten.
-static bool AddMakeFiles(const wstring& key, const wstring& text, const wstring& icon) {
-    bool ok = SetValue(key, L"MUIVerb", text);
-    ok &= SetValue(key, L"SubCommands", L"");
-    ok &= SetValue(key, L"Icon", icon, REG_EXPAND_SZ);
-    for (const Template& t : TEMPLATES) {
-        const wstring item = key + L"\\shell\\" + t.file;
-        const wstring command = L"\"" + InstallDir() +
-            L"\\DeveloperMenuModifier.exe\" /copy-make-template \"%V.\" \"" + t.file + L"\"";
-        ok &= SetValue(item, nullptr, t.file);
-        ok &= SetValue(item, L"Icon", icon, REG_EXPAND_SZ);
-        ok &= SetValue(item + L"\\command", nullptr, command);
-    }
-    return ok;
-}
-
-static bool AddProgramTemplates(const wstring& key, const wstring& icon) {
-    bool ok = SetValue(key, L"MUIVerb", L"Templates");
-    ok &= SetValue(key, L"SubCommands", L"");
-    ok &= SetValue(key, L"Icon", icon, REG_EXPAND_SZ);
-    for (const wchar_t* file : { L"main.c", L"main.cpp", L"main.zig" }) {
-        const wstring item = key + L"\\shell\\" + file;
-        const wstring command = L"\"" + InstallDir() +
-            L"\\DeveloperMenuModifier.exe\" /create-hello-world \"%V.\" \"" + file + L"\"";
-        ok &= SetValue(item, nullptr, file);
-        ok &= SetValue(item, L"Icon", icon, REG_EXPAND_SZ);
-        ok &= SetValue(item + L"\\command", nullptr, command);
-    }
-    return ok;
-}
-
-static bool WriteBuildScript(const wstring& path) {
-    const char script[] =
-        "@echo off\r\n"
-        "pushd \"%~1\"\r\n"
-        "for /f \"usebackq delims=\" %%a in (\"zig.make\") do call zig %%a\r\n"
-        "echo.\r\n"
-        "pause\r\n";
-    return WriteData(path, script, sizeof(script) - 1);
 }
 
 // Keeps a copy of this program and lists it in Apps & features.
@@ -1284,8 +1281,7 @@ static bool Apply(const Choice (&c)[ITEMS]) {
         wslIcon,
         shaIcon,
         L"%SystemRoot%\\System32\\shell32.dll,15",  // computer
-        compileIcon,                                  // Make files
-        compileIcon,
+        compileIcon, compileIcon,
     };
     ok &= WriteTemplates();
     ok &= RemoveSubmenu();
@@ -1363,7 +1359,7 @@ static bool ReadWindow(HWND w, Choice (&c)[ITEMS])
 }
 
 // Main window: two columns of entries, so the rows keep a readable height.
-enum { ROWS = (ITEMS + 1) / 2, COLUMN = 644, MAIN_W = 1320, MAIN_H = 550 };
+enum { ROWS = (ITEMS + 1) / 2, COLUMN = 644, MAIN_W = 1320, MAIN_H = 582 };
 
 // Labels the button with what a click will do, going by the registry.
 static void ShowClassicState(HWND w) {
@@ -1400,11 +1396,12 @@ static LRESULT CALLBACK MainProc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             DrawTextW(dc, L"Menu Entry Text", -1, &r, DT_SINGLELINE);
         }
         SetTextColor(dc, RED);
-        SetRect(&r, S(28), S(438), S(MAIN_W - 28), S(478));
-        DrawTextW(dc, L"WARNING: Compile entries only work if their compilers (GCC, G++, Zig) "
+        SetRect(&r, S(28), S(438), S(MAIN_W - 28), S(512));
+        DrawTextW(dc, L"WARNING\n"
+                      L"Compile entries only work if their compilers (GCC, G++, Zig) "
                       L"are installed and on your PATH.\n"
-                      L"WARNING: Open in WSL only works if Windows Subsystem for Linux (WSL) is "
-                      L"installed and a distribution is selected.", -1, &r, DT_WORDBREAK);
+                      L"Open in WSL only works if Windows Subsystem for Linux (WSL) is "
+                      L"installed and a distribution is selected.", -1, &r, DT_CENTER | DT_WORDBREAK);
         EndPaint(w, &ps);
         return 0;
     }
@@ -1518,10 +1515,10 @@ static void RunMainWindow(HINSTANCE instance)
         CheckDlgButton(w, ID_CHECK + i, c[i].on ? BST_CHECKED : BST_UNCHECKED);
         EnableWindow(edit, c[i].on);
     }
-    Control(w, L"BUTTON", L"Custom Entries", BS_OWNERDRAW, ID_CUSTOM, 28, 484, 200, 46);
-    HWND link = Control(w, L"BUTTON", L"", BS_OWNERDRAW, ID_LINK, 250, 484, 256, 46);
-    Control(w, L"BUTTON", L"Uninstall All", BS_OWNERDRAW, ID_NO, 1020, 484, 140, 46);
-    Control(w, L"BUTTON", L"Apply", BS_OWNERDRAW, ID_YES, 1172, 484, 120, 46);
+    Control(w, L"BUTTON", L"Custom Entries", BS_OWNERDRAW, ID_CUSTOM, 28, 516, 200, 46);
+    HWND link = Control(w, L"BUTTON", L"", BS_OWNERDRAW, ID_LINK, 250, 516, 256, 46);
+    Control(w, L"BUTTON", L"Uninstall All", BS_OWNERDRAW, ID_NO, 1020, 516, 140, 46);
+    Control(w, L"BUTTON", L"Apply", BS_OWNERDRAW, ID_YES, 1172, 516, 120, 46);
 
     ShowWindow(w, SW_SHOW);
     SetForegroundWindow(w);
