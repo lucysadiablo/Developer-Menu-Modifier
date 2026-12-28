@@ -35,7 +35,7 @@ static const wchar_t* OLD_SETTINGS = L"Software\\RightClickHere";  // former nam
 static const wchar_t* ROOTS[] = { L"Directory\\Shell\\", L"Directory\\Background\\Shell\\", L"Drive\\Shell\\" };
 
 // The Command Prompt entries are top level. The rest go in the Developer Tools submenu.
-enum { TERMINAL, ADMIN, CMD, CMDADMIN, GCC, GXX, ZIG, COPYPATH, WSL, SHA, DEVMGR, ITEMS };
+enum { TERMINAL, ADMIN, CMD, CMDADMIN, GCC, GXX, ZIG, COPYPATH, WSL, SHA, DEVMGR, MAKEFILES, ITEMS };
 static const wchar_t* SUBMENU = L"DeveloperTools";
 static const wchar_t* FILE_ROOT = L"*\\Shell\\";
 struct Item { const wchar_t *key, *name, *text; };
@@ -51,6 +51,7 @@ static const Item ITEM[ITEMS] = {
     { L"OpenInWsl",                L"Open in WSL",      L"Open Folder in WSL" },
     { L"CalculateSha256",          L"SHA256",           L"Calculate SHA256" },
     { L"OpenDeviceManager",        L"Device Manager",   L"Open Device Manager" },
+    { L"MakeFilesHere",            L"Make files",       L"Make files" },
 };
 struct Choice { bool on; std::wstring text; };
 
@@ -434,6 +435,8 @@ static void RemoveFiles(const wchar_t* name) {
     wstring dir = Env(L"%ProgramW6432%\\") + name;
     wstring exe = dir + L"\\" + name + L".exe";
     DeleteFileW((dir + L"\\build.cmd").c_str());
+    for (const wchar_t* file : { L"\\gcc.make", L"\\gpp.make", L"\\zig.make" })
+        DeleteFileW((dir + file).c_str());
     DeleteFileW((dir + L"\\compile.ico").c_str());
     DeleteFileW((dir + L"\\open-in-wsl.ico").c_str());
     DeleteFileW((dir + L"\\sha256.ico").c_str());
@@ -464,6 +467,38 @@ static bool WriteData(const wstring& path, const void* data, DWORD size) {
     BOOL saved = WriteFile(file, data, size, &written, nullptr);
     CloseHandle(file);
     return saved && written == size;
+}
+
+// Starter files for the compile entries. gcc and g++ read theirs as arguments
+// (@file), and build.cmd runs each line of zig.make as a zig command.
+struct Template { const wchar_t* file; const char* body; };
+static const Template TEMPLATES[] = {
+    { L"gcc.make", "-Wall\r\n-Wextra\r\nmain.c\r\n-o main.exe\r\n" },
+    { L"gpp.make", "-std=c++17\r\n-Wall\r\n-Wextra\r\nmain.cpp\r\n-o main.exe\r\n" },
+    { L"zig.make", "build-exe main.zig\r\n" },
+};
+
+static bool WriteTemplates() {
+    bool ok = true;
+    for (const Template& t : TEMPLATES)
+        ok &= WriteData(InstallDir() + L"\\" + t.file, t.body, (DWORD)strlen(t.body));
+    return ok;
+}
+
+// The Make files entry has its own submenu. An existing file is never overwritten.
+static bool AddMakeFiles(const wstring& key, const wstring& text, const wstring& icon) {
+    bool ok = SetValue(key, L"MUIVerb", text);
+    ok &= SetValue(key, L"SubCommands", L"");
+    ok &= SetValue(key, L"Icon", icon, REG_EXPAND_SZ);
+    for (const Template& t : TEMPLATES) {
+        const wstring item = key + L"\\shell\\" + t.file;
+        const wstring target = wstring(L"\"%V\\") + t.file + L"\"";
+        ok &= SetValue(item, nullptr, t.file);
+        ok &= SetValue(item, L"Icon", icon, REG_EXPAND_SZ);
+        ok &= SetValue(item + L"\\command", nullptr, L"cmd.exe /d /c if not exist " + target +
+                       L" copy \"" + InstallDir() + L"\\" + t.file + L"\" " + target);
+    }
+    return ok;
 }
 
 static bool WriteBuildScript(const wstring& path) {
@@ -1097,6 +1132,7 @@ static bool AddSubmenu(const wchar_t* root, bool file, const Choice (&c)[ITEMS],
         }
         // The number keeps the entries in this order.
         const wstring key = parent + L"\\shell\\" + std::to_wstring(10 + i) + ITEM[i].key;
+        if (i == MAKEFILES) { ok &= AddMakeFiles(key, c[i].text, icons[i]); continue; }
         ok &= SetValue(key, nullptr, c[i].text);
         ok &= SetValue(key, L"Icon", icons[i], REG_EXPAND_SZ);
         wstring command = commands[i];
@@ -1130,6 +1166,7 @@ static bool Apply(const Choice (&c)[ITEMS]) {
         LR"cmd(cmd.exe /d /c wsl.exe --cd "%V." || pause)cmd",
         LR"cmd(cmd.exe /d /c set "F=%1" && powershell.exe -NoProfile -NoExit -Command "$h = (Get-FileHash -LiteralPath $env:F -Algorithm SHA256).Hash; Set-Clipboard -Value $h; $env:F; $h; 'Copied to the clipboard.'")cmd",
         L"control.exe /name Microsoft.DeviceManager",
+        L"",  // Make files has a submenu instead of a command
     };
     const wstring psIcon = L"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe,0";
     const wstring cmdIcon = L"%SystemRoot%\\System32\\cmd.exe,0";
@@ -1145,7 +1182,9 @@ static bool Apply(const Choice (&c)[ITEMS]) {
         wslIcon,
         shaIcon,
         L"%SystemRoot%\\System32\\shell32.dll,15",  // computer
+        compileIcon,                                  // Make files
     };
+    ok &= WriteTemplates();
     ok &= RemoveSubmenu();
 
     for (int i = 0; i < ITEMS; ++i) {
