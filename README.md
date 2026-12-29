@@ -69,7 +69,7 @@ cl /EHsc /O2 /DUNICODE /D_UNICODE DeveloperMenuModifier.cpp
 MinGW:
 
 ```
-g++ -O2 -municode -mwindows -static DeveloperMenuModifier.cpp -o DeveloperMenuModifier.exe -lgdi32 -lshell32 -ladvapi32 -lcomdlg32
+g++ -O2 -municode -mwindows -static DeveloperMenuModifier.cpp resource.res -o DeveloperMenuModifier.exe -lgdi32 -lshell32 -ladvapi32 -lcomdlg32
 ```
 
 ## Notes
